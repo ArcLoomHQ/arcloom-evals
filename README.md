@@ -2,7 +2,7 @@
 
 在宿主外运行开发、验证和留出任务。由可信调用方持有环境工厂、判分器和可选策略，候选程序只能从允许的选项中选择。
 
-**Python 3.9+** · [版本 0.1.0](pyproject.toml) · [源码](src/) · [ArcLoom](https://github.com/ArcLoomHQ/arcloom) · [Apache-2.0](LICENSE)
+**Python 3.9+** · [版本 0.1.1](pyproject.toml) · [源码](src/) · [ArcLoom](https://github.com/ArcLoomHQ/arcloom) · [Apache-2.0](LICENSE)
 
 ## 安装
 
