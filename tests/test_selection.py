@@ -65,6 +65,34 @@ class EvaluationTests(unittest.TestCase):
         self.exp.rollback(self.exp.base)
         self.assertEqual(self.exp.current, self.exp.base)
 
+    def test_shadow_requires_independent_authorization_and_quarantines_loss(self):
+        better = self.exp.propose("better")
+        def negative(env, result):
+            return result.answer == "no", {"negative": True}
+        # Use a fresh negative example that fails only under the accepted option.
+        @contextmanager
+        def independent():
+            fixture = Fixture()
+            yield type("Shadow", (), {"profile": lambda _, v: fixture.profile(
+                "new" if v == "bcde" else "")})()
+        batch = [Case(Task("new", "distinct request"), "shadow", independent, negative)]
+        with self.assertRaises(PermissionError):
+            self.exp.shadow(batch, authorize=lambda *_: False)
+        with self.assertRaises(ValueError):
+            self.exp.shadow([Case(Task("e", "modified"), "shadow", independent, negative)],
+                            authorize=lambda *_: True)
+        row = self.exp.shadow(batch, authorize=lambda *_: True)
+        self.assertEqual(row["regressions"], ["new"])
+        self.assertEqual(self.exp.current, self.exp.base)
+        with self.assertRaises(ValueError):
+            self.exp.rollback(better.candidate)
+        with self.assertRaises(ValueError):
+            self.exp.propose("better")
+        self.assertNotIn("e", self.seen)
+        result = self.exp.finalize()
+        self.assertEqual(result["disabled"], ["better"])
+        self.assertTrue(result["shadows"][0]["reverted"])
+
     def test_duplicate_input(self):
         with self.assertRaises(ValueError):
             Evaluation(self.cases + [self.cases[-1]], {"a":1}, baseline="a", domain="x")

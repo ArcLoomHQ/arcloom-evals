@@ -65,12 +65,15 @@ class Evaluation:
         self.lineage = []
         self.closed = False
         self.search = []
+        self.shadows = []
+        self.disabled = set()
+        self._parents = {}
 
-    def _run(self, option, split):
+    def _run(self, option, split, *, cases=None):
         from dataclasses import replace
         from arcloom import RunControl
         rows = []
-        for case in self.cases:
+        for case in self.cases if cases is None else cases:
             if case.split != split:
                 continue
             for iteration in range(self.repeats):
@@ -109,7 +112,7 @@ class Evaluation:
 
     def propose(self, option):
         self._open()
-        if option not in self.choices:
+        if option not in self.choices or option in self.disabled:
             raise ValueError("Candidate is outside the approved search space")
         before = self._run(self.versions[self.current], "validation")
         after = self._run(option, "validation")
@@ -123,13 +126,53 @@ class Evaluation:
                            "regression" if losses else "improved" if accepted else "no_improvement")
         self.lineage.append(decision)
         if accepted:
+            self._parents[candidate] = self.current
             self.versions[candidate] = option
             self.current = candidate
         return decision
 
+    def shadow(self, cases, *, authorize):
+        """Compare an accepted option to its parent on fresh authorized sandbox cases.
+
+        Only use independent test fixtures. This method does not redirect production traffic.
+        A regression withdraws the option and restores the immediate parent.
+        """
+        self._open()
+        candidate = self.current
+        if candidate not in self._parents:
+            raise ValueError("Select an improved candidate first")
+        parent = self._parents[candidate]
+        if self.versions[parent] in self.disabled:
+            raise ValueError("Parent is disabled")
+        batch = tuple(cases)
+        if not batch or any(case.split != "shadow" for case in batch):
+            raise ValueError("Expected fresh shadow cases")
+        known = {case.task.task_id for case in self.cases}
+        requests = {" ".join(c.task.request.casefold().split()) for c in self.cases}
+        for case in batch:
+            key = case.task.task_id
+            text = " ".join(case.task.request.casefold().split())
+            if key in known or text in requests:
+                raise ValueError("Shadow cases must be disjoint")
+            known.add(key)
+            requests.add(text)
+        if not callable(authorize) or authorize(parent, candidate, batch) is not True:
+            raise PermissionError("Shadow evaluation denied")
+        base = self._run(self.versions[parent], "shadow", cases=batch)
+        trial = self._run(self.versions[candidate], "shadow", cases=batch)
+        losses = [a["task"] for a, b in zip(base, trial) if a["passed"] and not b["passed"]]
+        if losses:
+            self.disabled.add(self.versions[candidate])
+            self.rollback(parent)
+        record = {"parent": parent, "candidate": candidate, "regressions": losses,
+                  "reverted": bool(losses), "before": base, "after": trial,
+                  "dataset": digest([(asdict(c.task), c.revision) for c in batch])}
+        self.shadows.append(record)
+        return record
+
     def rollback(self, version):
         self._open()
-        if version not in self.versions:
+        if version not in self.versions or self.versions[version] in self.disabled:
             raise ValueError("Cannot activate an unaccepted version")
         self.lineage.append(Version(self.current, self.versions[version], version, self.dataset,
                                     (), (), True, "rollback"))
@@ -142,6 +185,7 @@ class Evaluation:
         after = self._run(self.versions[self.current], "test")
         return {"domain": self.domain, "dataset": self.dataset, "baseline": self.base, "selected": self.current,
                 "lineage": [asdict(d) for d in self.lineage], "search": self.search,
+                "shadows": self.shadows, "disabled": sorted(self.disabled),
                 "baseline_test": before, "selected_test": after, "summary": summary(after)}
 
 
