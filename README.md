@@ -2,7 +2,7 @@
 
 在宿主外运行开发、验证和留出任务。由可信调用方持有环境工厂、判分器和可选策略，候选程序只能从允许的选项中选择。
 
-**Python 3.9+** · [版本 0.1.2](pyproject.toml) · [源码](src/) · [ArcLoom](https://github.com/ArcLoomHQ/arcloom) · [Apache-2.0](LICENSE)
+**Python 3.9+** · [版本 0.1.3](pyproject.toml) · [源码](src/) · [ArcLoom](https://github.com/ArcLoomHQ/arcloom) · [Apache-2.0](LICENSE)
 
 ## 安装
 
@@ -43,6 +43,12 @@ develop 只返回开发集反馈。propose 在相同验证题上成对比较，�
 ### 在相同位置注入故障
 
 每个样本重新构造 `arcloom_evals.faults.Fault(kind, at=1)`，在单线程模拟环境中用 `invoke(operation)` 包装一次调用。`disconnect`、`rate_limit` 在发送前失败，`lost_receipt` 在模拟写入后丢弃结果，`duplicate` 调两次模拟接收端。`cancel` 需要 `control=`，`revoke` 需要 `revoke=` 回调。`failure_position(row)` 从逐题记录定位第一处错误，即使重试后通过也会保留。不要对有真实副作用的服务做这组实验。
+
+### 评测受管驱动
+
+`Evaluation(..., controls=ControlPolicy("grants-v1", create))` 可以为每个样本和每次重复独立创建 `RunControl`。`create(task)` 由评测方提供，只收到当前任务。基线与候选共用同一授权规则，修改规则时更新修订号，数据集指纹也会变化。原来没有配置的实验保留旧指纹。第一个参数不得为空，工厂返回错误类型或复用已经结束的控制对象会失败。
+
+`Managed` 使用的服务需要明确授权，工具和模型仍要分别批准。授权规则、题目和判分依据留在可信评测侧。使用合成的只读环境，显式传入控制对象本身不提供代码隔离。见[完整用例](tests/test_controls.py)。
 
 ## 测试与验证
 

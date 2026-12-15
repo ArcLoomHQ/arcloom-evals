@@ -10,7 +10,7 @@ from statistics import median
 from time import perf_counter
 from typing import Callable
 
-from arcloom import TreeLimits
+from arcloom import RunControl, TreeLimits
 from arcloom.contracts import Limits, Task
 
 
@@ -29,6 +29,18 @@ class Case:
 
 
 @dataclass(frozen=True)
+class ControlPolicy:
+    """Trusted per-task control factory. Change the revision when the grants change."""
+
+    revision: str
+    create: Callable[[Task], RunControl]
+
+    def __post_init__(self):
+        if not isinstance(self.revision, str) or not self.revision.strip() or not callable(self.create):
+            raise ValueError("Expected a versioned control factory")
+
+
+@dataclass(frozen=True)
 class Version:
     parent: str
     option: str
@@ -43,7 +55,7 @@ class Version:
 class Evaluation:
     """The caller supplies trusted fixtures and an allowlist, never executable candidate code."""
 
-    def __init__(self, cases, choices, *, baseline, domain, limits=Limits(), tree_limits=TreeLimits(), repeats=1):
+    def __init__(self, cases, choices, *, baseline, domain, limits=Limits(), tree_limits=TreeLimits(), repeats=1, controls=None):
         self.cases = tuple(cases)
         ids = [case.task.task_id for case in self.cases]
         requests = [" ".join(c.task.request.casefold().split()) for c in self.cases]
@@ -60,6 +72,11 @@ class Evaluation:
         self.dataset = digest([domain, [(case.split, asdict(case.task), case.revision)
                                         for case in self.cases], asdict(limits),
                                asdict(tree_limits) if tree_limits else None, repeats])
+        if controls is not None and not isinstance(controls, ControlPolicy):
+            raise TypeError("Expected a ControlPolicy")
+        self.controls = controls
+        if controls is not None:
+            self.dataset = digest([self.dataset, "controls", controls.revision])
         self.versions = {digest([self.dataset, baseline]): baseline}
         self.base = self.current = next(iter(self.versions))
         self.lineage = []
@@ -71,7 +88,6 @@ class Evaluation:
 
     def _run(self, option, split, *, cases=None):
         from dataclasses import replace
-        from arcloom import RunControl
         rows = []
         for case in self.cases if cases is None else cases:
             if case.split != split:
@@ -83,7 +99,10 @@ class Evaluation:
                     profile = environment.profile(self.choices[option])
                     profile = replace(profile, limits=self.limits, tree_limits=self.tree_limits)
                     host = profile.build(events.append)
-                    result = host.run(case.task, control=RunControl())
+                    control = RunControl() if self.controls is None else self.controls.create(case.task)
+                    if not isinstance(control, RunControl):
+                        raise TypeError("A policy must return a fresh RunControl")
+                    result = host.run(case.task, control=control)
                     passed, evidence = case.grade(environment, result)
                     if type(passed) is not bool or not isinstance(evidence, dict):
                         raise TypeError("A grader must return a bool and JSON evidence")
